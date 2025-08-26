@@ -7,12 +7,15 @@
 #include <chrono>
 #include <thread>
 #include <iomanip>
+#include <time.h>
 
 struct MetricConfig {
     std::string name;
     std::string path;
     std::string pattern;
     int match;
+    std::ifstream file;
+    std::regex regex_pattern;
 };
 
 struct Config {
@@ -66,27 +69,33 @@ Config loadConfig(const std::string& filename) {
             metric.path = section.second.at("path");
             metric.pattern = section.second.at("pattern");
             metric.match = std::stoi(section.second.at("match"));
-            config.metrics.push_back(metric);
+            metric.file.open(metric.path);
+            if (!metric.file.is_open()) {
+                std::cerr << "Warning: Cannot open " << metric.path << std::endl;
+            }
+            metric.regex_pattern = std::regex(metric.pattern);
+            config.metrics.push_back(std::move(metric));
         }
     }
     
     return config;
 }
 
-std::string readMetric(const std::string& path, const std::string& pattern, int matchIndex) {
-    std::ifstream file(path);
-    std::string line;
-    std::regex regex_pattern(pattern);
-    std::smatch match;
-    int currentMatch = 0;
-    
-    if (!file.is_open()) {
+std::string readMetric(MetricConfig& metric) {
+    if (!metric.file.is_open()) {
         return "Error";
     }
     
-    while (std::getline(file, line)) {
-        if (std::regex_search(line, match, regex_pattern)) {
-            if (currentMatch == matchIndex) {
+    metric.file.clear();
+    metric.file.seekg(0, std::ios::beg);
+    
+    std::string line;
+    std::smatch match;
+    int currentMatch = 0;
+    
+    while (std::getline(metric.file, line)) {
+        if (std::regex_search(line, match, metric.regex_pattern)) {
+            if (currentMatch == metric.match) {
                 return match[1].str();
             }
             currentMatch++;
@@ -97,19 +106,19 @@ std::string readMetric(const std::string& path, const std::string& pattern, int 
 }
 
 double getUptime() {
-    std::ifstream file("/proc/uptime");
-    double uptime = 0.0;
-    if (file.is_open()) {
-        file >> uptime;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return ts.tv_sec + ts.tv_nsec / 1000000000.0;
     }
-    return uptime;
+    return 0.0;
 }
 
 int main(int argc, char *argv[]) {
+    Config config;
     try {
-        Config config = loadConfig("config.ini");
+        config = loadConfig("config.ini");
         
-        std::cout << std::left << std::setw(8) << "Uptime";
+        std::cout << std::fixed << std::setw(12) << "Uptime";
         for (const auto& metric : config.metrics) {
             std::cout << " " << std::right << std::setw(12) << metric.name;
         }
@@ -117,10 +126,10 @@ int main(int argc, char *argv[]) {
         
         while (true) {
             double uptime = getUptime();
-            std::cout << std::fixed << std::setprecision(4) << std::setw(8) << uptime;
+            std::cout << std::fixed << std::setprecision(6) << std::setw(12) << uptime;
             
-            for (const auto& metric : config.metrics) {
-                std::string value = readMetric(metric.path, metric.pattern, metric.match);
+            for (auto& metric : config.metrics) {
+                std::string value = readMetric(metric);
                 std::cout << " " << std::right << std::setw(12) << value;
             }
             std::cout << std::endl;
@@ -129,7 +138,18 @@ int main(int argc, char *argv[]) {
         }
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;
+        for (auto& metric : config.metrics) {
+            if (metric.file.is_open()) {
+                metric.file.close();
+            }
+        }
         return 1;
+    }
+    
+    for (auto& metric : config.metrics) {
+        if (metric.file.is_open()) {
+            metric.file.close();
+        }
     }
     
     return 0;
